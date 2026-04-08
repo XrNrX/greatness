@@ -1,35 +1,104 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import type { ArmyListState, ListEntry } from '../types'
+import type { ArmyListState, ListEntry, RulesEdition } from '../types'
 import { getUnitById } from '../data/catalog'
+import { getDetachmentsForFaction } from '../data/rulesContext'
 
-const STORAGE_KEY = 'wh40k-army-builder-v1'
+const STORAGE_KEY = 'wh40k-army-builder-v2'
 
 function randomId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`
 }
 
-const defaultState = (factionId: string): ArmyListState => ({
-  name: 'New strike force',
-  factionId,
-  pointsLimit: 2000,
-  entries: [],
-})
+function firstDetachmentId(factionId: string): string {
+  return getDetachmentsForFaction(factionId)[0]?.id ?? ''
+}
+
+function defaultState(factionId: string): ArmyListState {
+  return {
+    name: 'New strike force',
+    factionId,
+    rulesEdition: '10th',
+    detachmentId: firstDetachmentId(factionId),
+    pointsLimit: 2000,
+    entries: [],
+  }
+}
+
+function normalizeArmyState(
+  raw: unknown,
+  initialFactionId: string,
+): ArmyListState | null {
+  if (!raw || typeof raw !== 'object') return null
+  const o = raw as Record<string, unknown>
+  if (!Array.isArray(o.entries)) return null
+
+  const factionId =
+    typeof o.factionId === 'string' ? o.factionId : initialFactionId
+  const detachments = getDetachmentsForFaction(factionId)
+  let detachmentId =
+    typeof o.detachmentId === 'string' ? o.detachmentId : firstDetachmentId(factionId)
+  if (!detachments.some((d) => d.id === detachmentId)) {
+    detachmentId = firstDetachmentId(factionId)
+  }
+
+  const rulesEdition: RulesEdition =
+    o.rulesEdition === '10th' ? '10th' : '10th'
+
+  const entries = (o.entries as unknown[]).filter(
+    (e): e is ListEntry =>
+      e != null &&
+      typeof e === 'object' &&
+      typeof (e as ListEntry).id === 'string' &&
+      typeof (e as ListEntry).unitId === 'string' &&
+      typeof (e as ListEntry).quantity === 'number',
+  )
+
+  return {
+    name: typeof o.name === 'string' ? o.name : 'New strike force',
+    factionId,
+    rulesEdition,
+    detachmentId,
+    pointsLimit:
+      typeof o.pointsLimit === 'number' && Number.isFinite(o.pointsLimit)
+        ? o.pointsLimit
+        : 2000,
+    entries,
+  }
+}
+
+/** Migrate v1 saves (no rulesEdition / detachmentId). */
+function loadFromStorage(initialFactionId: string): ArmyListState {
+  try {
+    const rawV2 = localStorage.getItem(STORAGE_KEY)
+    if (rawV2) {
+      const parsed = JSON.parse(rawV2) as unknown
+      const n = normalizeArmyState(parsed, initialFactionId)
+      if (n) return n
+    }
+    const legacyKey = 'wh40k-army-builder-v1'
+    const rawV1 = localStorage.getItem(legacyKey)
+    if (rawV1) {
+      const parsed = JSON.parse(rawV1) as unknown
+      const n = normalizeArmyState(parsed, initialFactionId)
+      if (n) {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(n))
+        } catch {
+          /* ignore */
+        }
+        return n
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return defaultState(initialFactionId)
+}
 
 export function useArmyList(initialFactionId: string) {
-  const [state, setState] = useState<ArmyListState>(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY)
-      if (raw) {
-        const parsed = JSON.parse(raw) as ArmyListState
-        if (parsed && typeof parsed === 'object' && Array.isArray(parsed.entries)) {
-          return parsed
-        }
-      }
-    } catch {
-      /* ignore */
-    }
-    return defaultState(initialFactionId)
-  })
+  const [state, setState] = useState<ArmyListState>(() =>
+    loadFromStorage(initialFactionId),
+  )
 
   useEffect(() => {
     try {
@@ -53,7 +122,16 @@ export function useArmyList(initialFactionId: string) {
   }, [])
 
   const setFactionId = useCallback((factionId: string) => {
-    setState((s) => ({ ...s, factionId, entries: [] }))
+    setState((s) => ({
+      ...s,
+      factionId,
+      detachmentId: firstDetachmentId(factionId),
+      entries: [],
+    }))
+  }, [])
+
+  const setDetachmentId = useCallback((detachmentId: string) => {
+    setState((s) => ({ ...s, detachmentId }))
   }, [])
 
   const setPointsLimit = useCallback((pointsLimit: number) => {
@@ -111,33 +189,21 @@ export function useArmyList(initialFactionId: string) {
     setState((s) => ({ ...s, entries: [] }))
   }, [])
 
-  const importJson = useCallback((json: string) => {
-    const parsed = JSON.parse(json) as ArmyListState
-    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.entries)) {
-      throw new Error('Invalid army file')
-    }
-    setState({
-      name: typeof parsed.name === 'string' ? parsed.name : 'Imported list',
-      factionId: typeof parsed.factionId === 'string' ? parsed.factionId : initialFactionId,
-      pointsLimit:
-        typeof parsed.pointsLimit === 'number' && Number.isFinite(parsed.pointsLimit)
-          ? parsed.pointsLimit
-          : 2000,
-      entries: parsed.entries.filter(
-        (e): e is ListEntry =>
-          e &&
-          typeof e === 'object' &&
-          typeof e.id === 'string' &&
-          typeof e.unitId === 'string' &&
-          typeof e.quantity === 'number',
-      ),
-    })
-  }, [initialFactionId])
+  const importJson = useCallback(
+    (json: string) => {
+      const parsed = JSON.parse(json) as unknown
+      const n = normalizeArmyState(parsed, initialFactionId)
+      if (!n) throw new Error('Invalid army file')
+      setState(n)
+    },
+    [initialFactionId],
+  )
 
   const exportJson = useCallback(() => JSON.stringify(state, null, 2), [state])
 
   const resetStorage = useCallback(() => {
     localStorage.removeItem(STORAGE_KEY)
+    localStorage.removeItem('wh40k-army-builder-v1')
     setState(defaultState(initialFactionId))
   }, [initialFactionId])
 
@@ -146,6 +212,7 @@ export function useArmyList(initialFactionId: string) {
     totalPoints,
     setName,
     setFactionId,
+    setDetachmentId,
     setPointsLimit,
     addUnit,
     setEntryQuantity,
