@@ -99,7 +99,7 @@ function App() {
         <div className="header-brand">
           <span className="header-mark" aria-hidden />
           <div>
-            <h1 className="header-title">Strike force roster</h1>
+            <h1 className="header-title">40 builder</h1>
             <p className="header-sub">
               40k list builder tied to <strong>10th Edition</strong> structure: detachments,
               matched-play points, and outbound rules links. Demo points in{' '}
